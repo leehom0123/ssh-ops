@@ -15,7 +15,7 @@ description: >
 
 ## 22 个静态工具
 
-逐项对应 [STATIC_TOOLS](../mcp_server.py)。参数不带 `?` 或 `=` 时必填；`?` 表示可省略且默认 null，`=值` 表示可省略及其默认值。路径、名称、命令、内容均为字符串；`config` 为对象；timeout/offset/max_bytes/tail_lines/clean_days 为非负数；其余开关为布尔值。
+逐项对应 [STATIC_TOOLS](../mcp_server.py)。参数不带 `?` 或 `=` 时必填；`?` 表示可省略且默认 null，`=值` 表示可省略及其默认值。路径、名称、命令、内容均为字符串；timeout/offset/max_bytes/tail_lines/clean_days 为非负数；其余开关为布尔值。`config` 对象的顶层键为 `server`（连接字段；未写 `extends` 时 `host` 和 `user` 必填）、可选 `extends`（服务器目录内的基底 YAML 列表）和可选 `aliases`（每项含 `name`，并在 `inline` 与 `script` 中二选一）；完整字段表见[运行参考](docs/reference.md#configuration)。
 
 | 工具 | 参数 | 用途 |
 |---|---|---|

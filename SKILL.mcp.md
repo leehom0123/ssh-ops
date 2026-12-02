@@ -15,7 +15,7 @@ Call `ssh_list_servers` first, then use `ssh_list_aliases` to confirm aliases. C
 
 ## 22 static tools
 
-Each row corresponds to [STATIC_TOOLS](mcp_server.py). Parameters without `?` or `=` are required; `?` means optional with a null default, and `=value` gives an optional parameter's default. Paths, names, commands, and content are strings; `config` is an object; timeout/offset/max_bytes/tail_lines/clean_days are nonnegative numbers; other switches are booleans.
+Each row corresponds to [STATIC_TOOLS](mcp_server.py). Parameters without `?` or `=` are required; `?` means optional with a null default, and `=value` gives an optional parameter's default. Paths, names, commands, and content are strings; timeout/offset/max_bytes/tail_lines/clean_days are nonnegative numbers; other switches are booleans. The `config` object carries top-level keys `server` (connection fields; `host` and `user` are required unless `extends` names base files), optional `extends` (list of YAML files in the servers dir), and optional `aliases` (objects with `name` and exactly one of `inline` or `script`); the field table is in the [runtime reference](docs/reference.md#configuration).
 
 | Tool | Parameters | Purpose |
 |---|---|---|

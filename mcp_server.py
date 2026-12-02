@@ -545,7 +545,16 @@ STATIC_TOOLS = {
         description="Create a local YAML server configuration. Existing files are never overwritten.",
         args=(
             SERVER_ARG,
-            _arg("config", "object", "Complete server configuration object", required=True),
+            _arg(
+                "config",
+                "object",
+                "Server config: {server: {host, user, port?, key?, key_password?, "
+                "password?, sudo_password?, shell?}, extends?: [base.yml], "
+                "aliases?: [{name, inline|script, desc?, sudo?, timeout?}]}. "
+                "Without 'extends', server.host and server.user are required; "
+                "see docs/reference.md#configuration for all fields.",
+                required=True,
+            ),
         ),
         annotations={"readOnlyHint": False, "destructiveHint": False},
         handler=_handle_ssh_create_server,
@@ -556,7 +565,13 @@ STATIC_TOOLS = {
         description="Recursively merge a local server configuration patch, or replace the full config.",
         args=(
             SERVER_ARG,
-            _arg("config", "object", "Configuration patch or complete replacement", required=True),
+            _arg(
+                "config",
+                "object",
+                "Config object with the same shape as ssh_create_server's "
+                "config; merged recursively, or used whole when replace=true",
+                required=True,
+            ),
             _arg("replace", "boolean", "Replace the full config instead of merging", default=False),
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True},
