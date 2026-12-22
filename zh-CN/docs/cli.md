@@ -28,8 +28,24 @@ python cli.py <server> <command> <positional-arguments> [options]
 | `--clean-days N` | `job-list`：清理阈值，默认 0，即全部保留 |
 | `--no-overwrite` | `upload-file`、`download`、`download-file`、`download-script`：目标已存在时报错 |
 | `--replace` | `update-server`：替换整个 YAML 对象 |
+| `--host H`、`--user U`、`--port N`、`--password P`、`--key PATH`、`--key-password P`、`--shell S`、`--host-key-checking M` | 临时凭据目标选项，替代 `<server>` 位置参数（见下文） |
 
 能被解析不等于会生效：即使某命令不使用这些选项，解析器仍会消费它们。尤其是 `alias` 忽略 CLI 的 sudo/timeout，使用 YAML 设置；`upload-all`、`list-scripts` 忽略 CLI timeout。文本读写与任务控制使用内部操作超时。CLI 没有 `--overwrite`、`--tail-lines` 或 `--max-bytes` 选项。
+
+## 临时凭据目标（`--host`）
+
+以下子命令可以不建 YAML 条目直接执行。把子命令放在第一位，用尾部选项传入目标。如果要传给子命令的第一个位置参数本身也是子命令名，在它前面加 `--`，明确使用临时目标。
+
+```bash
+python cli.py run "hostname" --host 10.66.1.3 --user root --password '...' --shell bash
+```
+
+- 适用于 `run`、`upload-file`、`download`、`download-file`、`read-file`、`write-file`、`job-start`、`job-status`、`job-kill`、`job-list`；`--host` 与 `--user` 必填，其余可选。
+- 不读写服务器目录里的任何文件，连接随命令结束即关闭。
+- `--host-key-checking tofu|strict|insecure` 只为本次连接覆盖全局策略。`tofu` 会记录首次见到的密钥，`strict` 要求密钥已受信任。`insecure` 会跳过认证前探测和 SOCKS5 连接的主机密钥校验，直连时仍可能因已加载的密钥不匹配而失败。见[主机密钥规则](../../SECURITY.md#documented-limitations)。
+- 此方式启动的后台任务把状态存放在 `scripts_dir/.jobs`（默认 `/home/<user>/scripts/.jobs`，MCP 的 target 可显式指定 `scripts_dir`）。多次调用保持一致的用户，任务才对 `job-status` 可见。
+- `alias`、`list-aliases`、`upload`、`upload-all`、`run-script`、`list-scripts`、`download-script` 依赖 YAML 定义的别名与 `scripts_dir`，遇到 `--host` 会报错说明原因（退出码 1）。
+- 命令运行期间，本地进程列表可看到 `--password` 和 `--key-password` 的值。
 
 ## 本地配置命令
 

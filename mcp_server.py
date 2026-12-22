@@ -3,6 +3,7 @@
 
 MCP stdio protocol wrapper around ssh_client.py.
 """
+import contextlib
 import io
 import json
 import re
@@ -11,7 +12,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as _dataclass_replace
 from hashlib import sha1
 from typing import Callable, Dict, Tuple
 
@@ -23,7 +24,7 @@ if sys.stdout.encoding != "utf-8":
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
     sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
 
-from ssh_client import pool
+from ssh_client import ConnectionPool, pool
 
 
 SERVER_INFO = {
@@ -44,6 +45,9 @@ MCP_INSTRUCTIONS = (
     "Use ssh_list_aliases before ssh_run_alias unless you already know the alias name. "
     "Server config create, update, copy, and delete tools modify local YAML files. "
     "Commands, uploads, downloads, and aliases can modify remote systems. "
+    "Remote-operation tools accept a one-off 'target' object (host, user, "
+    "credentials) instead of 'server': nothing is written to the config and "
+    "the connection closes when the call ends. "
     "Use ssh_read_file/ssh_write_file for small text files (no download); "
     "use ssh_job_start/ssh_job_status/ssh_job_kill/ssh_job_list for commands "
     "that outlive one request timeout (bash servers)."
@@ -85,15 +89,28 @@ class ToolSpec:
     args: Tuple[ArgSpec, ...]
     annotations: dict
     handler: Callable[[dict], dict]
+    # "none": no target argument. "supported": target replaces server for
+    # one connection. "config-only": explain why a supplied target is rejected.
+    target: str = "none"
 
     def tool(self) -> dict:
         input_schema = {
             "type": "object",
             "additionalProperties": False,
         }
-        if self.args:
-            input_schema["properties"] = {arg.name: arg.schema() for arg in self.args}
-            required = [arg.name for arg in self.args if arg.required]
+        properties = {arg.name: arg.schema() for arg in self.args}
+        required = [arg.name for arg in self.args if arg.required]
+        if self.target == "supported":
+            properties["target"] = _target_property()
+            required.remove("server")
+            properties["server"]["description"] = (
+                "Configured server name; provide either server or target"
+            )
+            properties["server"]["minLength"] = 1
+            input_schema["oneOf"] = [{"required": ["server"]},
+                                     {"required": ["target"]}]
+        if properties:
+            input_schema["properties"] = properties
             if required:
                 input_schema["required"] = required
         return {
@@ -140,15 +157,73 @@ def _require_object(value, name: str) -> dict:
     return value
 
 
-def _validate_tool_args(args: dict, specs: Tuple[ArgSpec, ...]) -> dict:
+_TARGET_DESCRIPTION = (
+    "One-off target instead of a configured server: {host, user, port?, "
+    "password?, key?, key_password?, sudo_password?, shell?, timeout?, "
+    "scripts_dir?, host_key_checking?}. Used instead of server when the "
+    "machine has no YAML entry: nothing is read from or written to the "
+    "servers dir, the connection closes when the call ends, and "
+    "host_key_checking (tofu|strict|insecure) overrides the global policy "
+    "for this call only."
+)
+_CONFIG_ONLY_TARGET_NOTE = (
+    "Not supported here: aliases and scripts_dir come from the server's "
+    "YAML config, so this tool needs a configured server."
+)
+
+
+def _target_property() -> dict:
+    return {
+        "type": "object",
+        "description": _TARGET_DESCRIPTION,
+        "additionalProperties": False,
+        "required": ["host", "user"],
+        "properties": {
+            "host": {"type": "string", "pattern": r"\S", "description": "Hostname or IP address"},
+            "user": {"type": "string", "pattern": r"\S", "description": "SSH user"},
+            "port": {"type": "integer", "minimum": 1, "maximum": 65535,
+                     "description": "SSH port (default 22)"},
+            "password": {"type": "string", "description": "Password (secret)"},
+            "key": {"type": "string", "description": "Private key file path"},
+            "key_password": {"type": "string", "description": "Private key passphrase (secret)"},
+            "sudo_password": {"type": "string", "description": "Sudo password (secret; defaults to password)"},
+            "shell": {"type": "string", "enum": ["bash", "cmd", "powershell"],
+                      "description": "Remote shell (default bash)"},
+            "timeout": {"type": "integer", "minimum": 1,
+                        "description": "SSH and default operation timeout in seconds (default from config.yaml)"},
+            "scripts_dir": {"type": "string", "description": "Remote scripts/jobs base directory"},
+            "host_key_checking": {"type": "string", "enum": ["tofu", "strict", "insecure"],
+                                  "description": "Host key policy (default from config.yaml)"},
+        },
+    }
+
+
+def _validate_tool_args(args: dict, specs: Tuple[ArgSpec, ...],
+                        target_mode: str = "none") -> dict:
     allowed = {spec.name for spec in specs}
+    if target_mode != "none":
+        allowed.add("target")
     unknown = sorted(set(args) - allowed)
     if unknown:
         raise McpProtocolError(-32602, f"Unknown argument(s): {', '.join(unknown)}")
+    target = None
+    if target_mode == "config-only" and "target" in args:
+        raise McpProtocolError(-32602, _CONFIG_ONLY_TARGET_NOTE)
+    if target_mode == "supported":
+        if ("server" in args) == ("target" in args):
+            raise McpProtocolError(-32602, "Provide exactly one of server or target")
+        if "target" in args:
+            try:
+                target = ConnectionPool.validate_target(args["target"])
+            except ValueError as exc:
+                raise McpProtocolError(-32602, str(exc)) from exc
     values = {}
     for spec in specs:
         value = args.get(spec.name, spec.default)
-        if spec.required and (value is None or value == ""):
+        required = spec.required
+        if target_mode == "supported" and spec.name == "server":
+            required = target is None
+        if required and (value is None or value == ""):
             raise McpProtocolError(
                 -32602,
                 f"Missing or invalid required {spec.json_type} argument: {spec.name}",
@@ -158,7 +233,7 @@ def _validate_tool_args(args: dict, specs: Tuple[ArgSpec, ...]) -> dict:
             continue
         if spec.json_type == "string" and not isinstance(value, str):
             raise McpProtocolError(-32602, f"Invalid string argument: {spec.name}")
-        if spec.json_type == "string" and spec.required and not value:
+        if spec.json_type == "string" and required and not value:
             raise McpProtocolError(
                 -32602,
                 f"Missing or invalid required string argument: {spec.name}",
@@ -173,6 +248,8 @@ def _validate_tool_args(args: dict, specs: Tuple[ArgSpec, ...]) -> dict:
             if value < 0:
                 raise McpProtocolError(-32602, f"{spec.name} must be >= 0")
         values[spec.name] = value
+    if target_mode == "supported":
+        values["target"] = target
     return values
 
 
@@ -322,6 +399,33 @@ def _server_conn(args: dict):
     return pool.get(args["server"])
 
 
+def _server_label(args: dict) -> str:
+    """Display name for the summary header: server name, or user@host[:port]."""
+    server = args.get("server")
+    if server:
+        return server
+    target = args.get("target") or {}
+    label = f"{target.get('user')}@{target.get('host')}"
+    port = target.get("port")
+    if port and int(port) != 22:
+        label += f":{port}"
+    return label
+
+
+@contextlib.contextmanager
+def _connection(args: dict):
+    """Yield the connection for a call; a target-built connection is closed
+    right after, so ad-hoc credentials and transports never linger."""
+    if args.get("server"):
+        yield _server_conn(args)
+        return
+    conn = pool.make_ephemeral(args["target"])
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
 def _execution_summary(tool_name: str, server: str, fields: list) -> list:
     """Build the standard execution-summary header lines."""
     return [
@@ -354,42 +458,42 @@ def _passthrough(tool_name: str, method: str, *call_args: str,
     ``result:<key>``, or the clamping annotation via ``@timeout``.
     """
     def handler(args: dict) -> dict:
-        conn = _server_conn(args)
-        positional = []
-        requested_timeout = None
-        effective_timeout = None
-        for name in call_args:
-            default = None
-            if isinstance(name, tuple):
-                name, default = name
-            value = args[name]
-            if value is None:
-                value = default
-            if name == "timeout":
-                requested_timeout = value
-                value = effective_timeout = _mcp_safe_timeout(value)
-            positional.append(value)
-        result = getattr(conn, method)(*positional)
-        if json_output:
-            return _json_text({"tool": tool_name, "server": args["server"],
-                               **result})
-        lines = [f"Tool: {tool_name}", f"Server: {args['server']}"]
-        for item in summary:
-            label, key = item[0], item[1]
-            if key == "@timeout":
-                lines.append("Timeout: " + _timeout_field(
-                    requested_timeout, effective_timeout)[1])
-            elif key.startswith("result:"):
-                # key[7:] strips the literal "result:" prefix (7 chars);
-                # a slice inside the f-string would confuse the ':' parser.
-                field = key[7:]
-                lines.append(f"{label}: {result[field]}")
-            else:
-                value = args[key]
-                if (value is None or value == "") and len(item) > 2:
-                    value = item[2]
-                lines.append(f"{label}: {value}")
-        return _with_execution_summary(result, lines)
+        with _connection(args) as conn:
+            positional = []
+            requested_timeout = None
+            effective_timeout = None
+            for name in call_args:
+                default = None
+                if isinstance(name, tuple):
+                    name, default = name
+                value = args[name]
+                if value is None:
+                    value = default
+                if name == "timeout":
+                    requested_timeout = value
+                    value = effective_timeout = _mcp_safe_timeout(value)
+                positional.append(value)
+            result = getattr(conn, method)(*positional)
+            if json_output:
+                return _json_text({"tool": tool_name, "server": _server_label(args),
+                                   **result})
+            lines = [f"Tool: {tool_name}", f"Server: {_server_label(args)}"]
+            for item in summary:
+                label, key = item[0], item[1]
+                if key == "@timeout":
+                    lines.append("Timeout: " + _timeout_field(
+                        requested_timeout, effective_timeout)[1])
+                elif key.startswith("result:"):
+                    # key[7:] strips the literal "result:" prefix (7 chars);
+                    # a slice inside the f-string would confuse the ':' parser.
+                    field = key[7:]
+                    lines.append(f"{label}: {result[field]}")
+                else:
+                    value = args[key]
+                    if (value is None or value == "") and len(item) > 2:
+                        value = item[2]
+                    lines.append(f"{label}: {value}")
+            return _with_execution_summary(result, lines)
     return handler
 
 
@@ -423,16 +527,17 @@ def _handle_ssh_delete_server(args: dict) -> dict:
 
 
 def _handle_ssh_job_start(args: dict) -> dict:
-    result = _server_conn(args).job_start(
-        args["command"],
-        name=args["name"],
-        timeout=int(args["timeout"] or 0),
-        workdir=args["workdir"],
-        sudo=args["sudo"],
-    )
+    with _connection(args) as conn:
+        result = conn.job_start(
+            args["command"],
+            name=args["name"],
+            timeout=int(args["timeout"] or 0),
+            workdir=args["workdir"],
+            sudo=args["sudo"],
+        )
     return _with_execution_summary(
         result,
-        _execution_summary("ssh_job_start", args["server"], [
+        _execution_summary("ssh_job_start", _server_label(args), [
             ("Command", args["command"]),
             ("Job id", result["job_id"]),
             ("Name", args["name"] or '(none)'),
@@ -444,22 +549,25 @@ def _handle_ssh_job_start(args: dict) -> dict:
 
 
 def _handle_ssh_job_status(args: dict) -> dict:
-    status = _server_conn(args).job_status(
-        args["job_id"], tail_lines=int(args["tail_lines"] or 100))
-    return _json_text({"tool": "ssh_job_status", "server": args["server"],
+    with _connection(args) as conn:
+        status = conn.job_status(
+            args["job_id"], tail_lines=int(args["tail_lines"] or 100))
+    return _json_text({"tool": "ssh_job_status", "server": _server_label(args),
                        **status})
 
 
 def _handle_ssh_job_kill(args: dict) -> dict:
-    result = _server_conn(args).job_kill(args["job_id"])
-    return _json_text({"tool": "ssh_job_kill", "server": args["server"],
+    with _connection(args) as conn:
+        result = conn.job_kill(args["job_id"])
+    return _json_text({"tool": "ssh_job_kill", "server": _server_label(args),
                        **result})
 
 
 def _handle_ssh_job_list(args: dict) -> dict:
-    result = _server_conn(args).job_list(
-        clean_days=int(args["clean_days"] or 0), sudo=args["sudo"])
-    return _json_text({"tool": "ssh_job_list", "server": args["server"],
+    with _connection(args) as conn:
+        result = conn.job_list(
+            clean_days=int(args["clean_days"] or 0), sudo=args["sudo"])
+    return _json_text({"tool": "ssh_job_list", "server": _server_label(args),
                        "count": result["count"], "jobs": result["jobs"]})
 
 
@@ -901,6 +1009,19 @@ STATIC_TOOLS = {
     ),
 }
 
+# Target modes (see ToolSpec.target) are set here in one place so the schema
+# injection in ToolSpec.tool() and the validation stay a single mechanism.
+for _name in ("ssh_run", "ssh_upload_file", "ssh_read_file", "ssh_write_file",
+              "ssh_job_start", "ssh_job_status", "ssh_job_kill",
+              "ssh_job_list", "ssh_download", "ssh_download_file"):
+    STATIC_TOOLS[_name] = _dataclass_replace(STATIC_TOOLS[_name],
+                                             target="supported")
+for _name in ("ssh_upload_script", "ssh_run_script", "ssh_list_scripts",
+              "ssh_download_script", "ssh_upload_all_scripts",
+              "ssh_run_alias", "ssh_list_aliases"):
+    STATIC_TOOLS[_name] = _dataclass_replace(STATIC_TOOLS[_name],
+                                             target="config-only")
+
 
 def _tool_specs() -> Dict[str, ToolSpec]:
     specs = dict(STATIC_TOOLS)
@@ -920,7 +1041,7 @@ def handle_tools_call(params: dict) -> dict:
         spec = _alias_tool_specs().get(name)
     if spec is None:
         raise McpProtocolError(-32602, f"Unknown tool: {name}")
-    return spec.handler(_validate_tool_args(args, spec.args))
+    return spec.handler(_validate_tool_args(args, spec.args, spec.target))
 
 
 def _build_tools_list() -> list:

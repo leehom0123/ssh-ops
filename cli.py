@@ -78,6 +78,22 @@ Per-command flags:
     --no-overwrite        (upload-file/download/download-file/download-script)
                           Fail if the destination already exists
 
+Ephemeral target flags (connect without a YAML server entry):
+    --host HOST           Use these instead of a server name: put the
+    --user USER           subcommand first, e.g.
+    --port N              `python cli.py run "uptime" --host H --user U
+    --password P          --password P`. Works with run, upload-file,
+    --key PATH            download, download-file, read-file, write-file
+    --key-password P      and the job-* subcommands; alias and script-dir
+    --shell SHELL         commands need a configured server. Nothing is
+    --host-key-checking M written to the servers dir and the connection
+                          closes when the command ends. --host-key-checking
+                          (tofu|strict|insecure) overrides the global host
+                          key policy for this connection only. Password
+                          arguments are visible in the local process list
+                          while the command runs. If the first payload word
+                          is a subcommand name, put -- before that payload.
+
 Flags are consumed from the END of the argument list only, so they must
 appear after all positional arguments. Anything before the trailing flag
 block stays verbatim in the command payload (e.g. `run "grep -s foo" -t 5`
@@ -98,6 +114,7 @@ Examples:
     python cli.py my-server job-status job-20261113-101500-ab12cd
     python cli.py my-server job-list --clean-days 7
     python cli.py my-server list-scripts -s     # list root-owned scripts dir
+    python cli.py run "uptime" --host 10.0.0.8 --user root --password '...'
 """
 
 # All per-server flags flow through the single tail-consumer in main().
@@ -107,6 +124,19 @@ _BOOL_FLAGS = {"-s", "--sudo", "-r", "--run", "--no-overwrite", "-x", "--executa
 _OPT_FLAGS = {"-t", "--timeout", "-n", "--name", "-p", "--pattern",
               "-o", "--offset", "-l", "--length", "-w", "--workdir",
               "--clean-days"}
+_TARGET_OPTIONS = {"--host": "host", "--user": "user", "--port": "port",
+                   "--password": "password", "--key": "key",
+                   "--key-password": "key_password", "--shell": "shell",
+                   "--host-key-checking": "host_key_checking"}
+
+# Subcommands that work against an ad-hoc --host target (no server name).
+_ADHOC_SUBCOMMANDS = {"run", "upload-file", "download", "download-file",
+                      "read-file", "write-file",
+                      "job-start", "job-status", "job-kill", "job-list"}
+# Subcommands that need YAML-defined aliases or scripts_dir.
+_ADHOC_UNSUPPORTED = {"alias", "list-aliases", "upload", "upload-all",
+                      "run-script", "list-scripts", "download-script"}
+_SERVER_SUBCOMMANDS = _ADHOC_SUBCOMMANDS | _ADHOC_UNSUPPORTED
 
 
 def _extract_flag(args: list, *flags) -> bool:
@@ -144,6 +174,26 @@ def _flag_value(found: dict, *names):
         if n in found:
             return found[n]
     return None
+
+
+def _adhoc_tail(tokens: list):
+    """Find the trailing options, consuming each value with its flag."""
+    valued = _OPT_FLAGS | _TARGET_OPTIONS.keys()
+    flags = {}
+    payload_end = index = 0
+    while index < len(tokens):
+        flag = tokens[index]
+        if flag in valued and index + 1 < len(tokens):
+            flags.setdefault(flag, tokens[index + 1])
+            index += 2
+        elif flag in _BOOL_FLAGS:
+            flags[flag] = True
+            index += 1
+        else:
+            flags.clear()
+            index += 1
+            payload_end = index
+    return tokens[:payload_end], flags
 
 
 def _safe_json(payload) -> str:
@@ -197,6 +247,29 @@ def _command_payload(payload: list) -> str:
     return " ".join(payload)
 
 
+def _ephemeral_conn(flags: dict):
+    """Build an unmanaged SSHConnection from the parsed --host target flags."""
+    target = {field: flags[flag] for flag, field in _TARGET_OPTIONS.items()
+              if flag in flags}
+    if "port" in target:
+        try:
+            target["port"] = int(target["port"])
+        except ValueError:
+            raise ValueError("Invalid target.port: expected an integer") from None
+    return pool.make_ephemeral(target)
+
+
+def _parse_timeout(flags: dict):
+    timeout_str = _flag_value(flags, "-t", "--timeout")
+    if timeout_str is not None:
+        try:
+            return int(timeout_str)
+        except ValueError:
+            print(f"Invalid timeout: {timeout_str}", file=sys.stderr)
+            sys.exit(2)
+    return None
+
+
 def _dispatch(first: str, rest: list):
     # list-servers
     if first == "list-servers":
@@ -234,23 +307,42 @@ def _dispatch(first: str, rest: list):
         print(_safe_json(result))
         return
 
-    # Per-server commands. Flags come from the tail only; the remaining
-    # tokens are the positional payload.
-    conn = pool.get(first)
-
     cmd = rest[0] if rest else None
+    # A known second-word subcommand selects the configured-server syntax.
+    # A leading -- marks an ad-hoc payload that starts with a subcommand name.
+    if cmd not in _SERVER_SUBCOMMANDS:
+        payload, flags = _adhoc_tail(rest[1:] if cmd == "--" else rest)
+        if "--host" in flags:
+            return _dispatch_adhoc(first, payload, flags)
+
     payload = rest[1:]
     flags = _pop_tail_flags(payload, _BOOL_FLAGS, _OPT_FLAGS)
+    _run_on(pool.get(first), cmd, payload, flags, _parse_timeout(flags))
+
+
+def _dispatch_adhoc(cmd: str, payload: list, flags: dict):
+    if cmd in _ADHOC_UNSUPPORTED:
+        print(f"Error: '{cmd}' needs a configured server: aliases and "
+              "scripts_dir come from its YAML config; --host cannot "
+              "replace a server entry", file=sys.stderr)
+        sys.exit(1)
+    if cmd not in _ADHOC_SUBCOMMANDS:
+        print("Error: --host works with run, upload-file, download, "
+              "download-file, read-file, write-file and the job-* "
+              "subcommands", file=sys.stderr)
+        sys.exit(2)
+    timeout = _parse_timeout(flags)
+    conn = _ephemeral_conn(flags)
+    try:
+        _run_on(conn, cmd, payload, flags, timeout)
+    finally:
+        conn.close()
+
+
+def _run_on(conn, cmd: str, payload: list, flags: dict, requested_timeout):
+    """Execute one per-server subcommand against an established connection."""
     sudo = ("-s" in flags) or ("--sudo" in flags)
-    timeout_str = _flag_value(flags, "-t", "--timeout")
-    if timeout_str is not None:
-        try:
-            timeout = int(timeout_str)
-        except ValueError:
-            print(f"Invalid timeout: {timeout_str}", file=sys.stderr)
-            sys.exit(2)
-    else:
-        timeout = conn.timeout
+    timeout = conn.timeout if requested_timeout is None else requested_timeout
     overwrite = not _flag_value(flags, "--no-overwrite")
 
     if cmd == "run" and payload:
@@ -316,7 +408,7 @@ def _dispatch(first: str, rest: list):
         result = conn.job_start(
             _command_payload(payload),
             name=_flag_value(flags, "-n", "--name"),
-            timeout=int(_flag_value(flags, "-t", "--timeout") or 0),
+            timeout=requested_timeout or 0,
             workdir=_flag_value(flags, "-w", "--workdir"),
             sudo=sudo,
         )

@@ -57,6 +57,10 @@ class StubConn:
     def download_script(self, *args, **kwargs):
         return self._record("download_script", args, kwargs)
 
+    def job_start(self, *args, **kwargs):
+        return self._record("job_start", args, kwargs,
+                            {"job_id": "job-demo", "pid": 42})
+
     def call(self, name):
         calls = [c for c in self.calls if c[0] == name]
         assert len(calls) == 1, f"expected exactly one {name}() call, got {self.calls}"
@@ -629,3 +633,168 @@ def test_unmangle_tolerates_missing_temp_mapping(monkeypatch):
             "C:/Program Files/Git/home/bit/f.bin"]
     assert ssh_client.unmangle_msys_argv(argv) == [
         "cli.py", "srv", "upload-file", "a", "/home/bit/f.bin"]
+
+
+# ---------------------------------------------------------------------------
+# g. ad-hoc --host targets (ephemeral, never pooled, no YAML)
+# ---------------------------------------------------------------------------
+
+class EphemeralConn(StubConn):
+    """Stub returned by the patched pool.make_ephemeral; records close()."""
+
+    def __init__(self, target):
+        super().__init__()
+        self.target = target
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def ephemerals(monkeypatch):
+    """Capture make_ephemeral() calls; make pool.get() a hard failure."""
+    made = []
+
+    def fake_make(target):
+        stub = EphemeralConn(target)
+        made.append(stub)
+        return stub
+
+    def no_get(name):
+        raise AssertionError(f"pool.get({name!r}) must not run with --host")
+
+    monkeypatch.setattr(ssh_client.pool, "make_ephemeral", fake_make)
+    monkeypatch.setattr(ssh_client.pool, "get", no_get)
+    return made
+
+
+def test_adhoc_run_builds_target_from_trailing_flags(monkeypatch, ephemerals):
+    code = _main_ex(monkeypatch, "run", "uptime", "--host", "10.0.0.8",
+                    "--user", "root", "--password", "pw", "--port", "2222",
+                    "--shell", "bash", "-s")
+    assert code == 0
+    stub = ephemerals[0]
+    assert stub.target == {"host": "10.0.0.8", "user": "root",
+                           "password": "pw", "port": 2222,
+                           "shell": "bash"}
+    _, args, kwargs = stub.call("run")
+    assert args[0] == "uptime"
+    assert kwargs["sudo"] is True
+    assert stub.closed, "ephemeral connections must be closed after the call"
+
+
+def test_adhoc_preserves_command_payload_before_flags(monkeypatch, ephemerals):
+    # Flags are still only consumed from the tail; the command payload
+    # before them stays verbatim.
+    code = _main_ex(monkeypatch, "run", "grep -s foo", "--host", "h",
+                    "--user", "u", "--key", "/k/id", "--key-password", "kp")
+    assert code == 0
+    stub = ephemerals[0]
+    assert stub.target == {"host": "h", "user": "u", "key": "/k/id",
+                           "key_password": "kp"}
+    assert stub.call("run")[1][0] == "grep -s foo"
+
+
+@pytest.mark.parametrize("server", ["srv", "run"])
+def test_configured_run_forwards_target_options_to_remote_command(
+    monkeypatch, stub_conn, server,
+):
+    assert _main_ex(monkeypatch, server, "run", "tool", "--user", "alice",
+                    "--host", "remote-arg", "-t", "9") == 0
+    _, args, kwargs = stub_conn.call("run")
+    assert args == ("tool --user alice --host remote-arg",)
+    assert kwargs["timeout"] == 9
+
+
+def test_adhoc_marker_disambiguates_payload_starting_with_subcommand(
+    monkeypatch, ephemerals,
+):
+    assert _main_ex(monkeypatch, "run", "--", "upload", "payload",
+                    "--host", "h", "--user", "u") == 0
+    assert ephemerals[0].call("run")[1] == ("upload payload",)
+
+
+@pytest.mark.parametrize(("credential_flag", "field", "value", "sudo_flag"), [
+    ("--password", "password", "-s", []),
+    ("--password", "password", "--host", ["-s"]),
+    ("--key-password", "key_password", "--sudo", []),
+])
+def test_adhoc_flag_like_credentials_are_consumed_as_values(
+    monkeypatch, ephemerals, credential_flag, field, value, sudo_flag,
+):
+    assert _main_ex(monkeypatch, "run", "uptime", credential_flag, value,
+                    "--host", "h", "--user", "u", *sudo_flag) == 0
+    stub = ephemerals[0]
+    assert stub.target[field] == value
+    _, args, kwargs = stub.call("run")
+    assert args == ("uptime",)
+    assert kwargs["sudo"] is bool(sudo_flag)
+
+
+@pytest.mark.parametrize("lifetime", [0, 1])
+def test_adhoc_job_lifetime_does_not_change_connection_timeout(
+    monkeypatch, ephemerals, lifetime,
+):
+    _main(monkeypatch, "job-start", "uptime", "--host", "h", "--user", "u",
+          "-t", lifetime)
+    stub = ephemerals[0]
+    assert "timeout" not in stub.target
+    assert stub.call("job_start")[2]["timeout"] == lifetime
+    assert stub.closed
+
+
+def test_adhoc_upload_file_closes_connection(monkeypatch, ephemerals, tmp_path):
+    src = tmp_path / "a.txt"
+    src.write_text("x")
+    code = _main_ex(monkeypatch, "upload-file", str(src), "/tmp/a.txt",
+                    "--host", "h", "--user", "u")
+    assert code == 0
+    stub = ephemerals[0]
+    _, args, _kwargs = stub.call("upload_file")
+    assert args[1] == "/tmp/a.txt"
+    assert stub.closed, "ephemeral connections must be closed after the call"
+
+
+def test_adhoc_requires_user_and_host(monkeypatch, capsys):
+    # Uses the real make_ephemeral so target validation is exercised.
+    monkeypatch.setattr(
+        ssh_client.pool, "get",
+        lambda name: pytest.fail("pool.get must not run with --host"))
+    code = _main_ex(monkeypatch, "run", "uptime", "--host", "h")
+    assert code == 1  # ValueError -> clean "Error:" line from main()
+    assert "non-empty user" in capsys.readouterr().err
+
+
+def test_adhoc_unsupported_subcommands_explain(monkeypatch, ephemerals, capsys):
+    for cmd in ("alias", "run-script", "upload", "list-aliases"):
+        code = _main_ex(monkeypatch, cmd, "x", "--host", "h", "--user", "u")
+        assert code == 1, cmd
+        err = capsys.readouterr().err
+        assert "configured server" in err and "YAML" in err, cmd
+    assert ephemerals == []  # rejected before any connection is built
+
+
+def test_adhoc_unknown_subcommand_rejected(monkeypatch, ephemerals, capsys):
+    code = _main_ex(monkeypatch, "frobnicate", "--host", "h", "--user", "u")
+    assert code == 2
+    assert "--host works with" in capsys.readouterr().err
+
+
+def test_adhoc_invalid_timeout_exits_2(monkeypatch, ephemerals, capsys):
+    code = _main_ex(monkeypatch, "run", "uptime", "--host", "h",
+                    "--user", "u", "-t", "soon")
+    assert code == 2
+    assert "Invalid timeout" in capsys.readouterr().err
+    assert ephemerals == []
+
+
+def test_adhoc_password_not_echoed_in_errors(monkeypatch, capsys):
+    def boom(target):
+        raise ValueError(f"cannot auth {target['user']}@{target['host']}")
+
+    monkeypatch.setattr(ssh_client.pool, "make_ephemeral", boom)
+    code = _main_ex(monkeypatch, "run", "uptime", "--host", "h",
+                    "--user", "u", "--password", "s3cr3t")
+    assert code == 1
+    assert "s3cr3t" not in capsys.readouterr().err

@@ -33,6 +33,7 @@ from mcp_server import (
     _with_execution_summary, _tool_args_summary, _redact_secrets,
     _format_tool_exception,
     handle_request,
+    handle_message,
     STATIC_TOOLS, TOOL_NAME_MAX_LENGTH,
     _alias_tool_specs, _build_alias_tool_specs, _tool_specs,
     invalidate_alias_tool_specs,
@@ -610,6 +611,138 @@ def test_handle_ssh_job_kill_and_list_delegate():
                       "count": 1, "jobs": [{"id": "job-x"}]}
 
 
+# ── Ad-hoc target connections (one-off, never pooled) ────────────
+def _call(name: str, arguments: dict) -> dict:
+    resp = handle_request({
+        "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+        "params": {"name": name, "arguments": arguments},
+    })
+    return resp["result"]
+
+
+def _call_error(name: str, arguments: dict) -> str:
+    resp = handle_message({
+        "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+        "params": {"name": name, "arguments": arguments},
+    })
+    assert resp["error"]["code"] == -32602
+    return resp["error"]["message"]
+
+
+def test_supported_tool_schema_injects_target_and_relaxes_server():
+    schema = STATIC_TOOLS["ssh_run"].tool()["inputSchema"]
+    assert schema["additionalProperties"] is False
+    assert schema["required"] == ["command"]
+    assert schema["oneOf"] == [{"required": ["server"]}, {"required": ["target"]}]
+    target = schema["properties"]["target"]
+    assert target["required"] == ["host", "user"]
+    for field in ("password", "key_password", "sudo_password"):
+        assert field in target["properties"]
+
+
+def test_config_only_tools_do_not_advertise_target():
+    schema = STATIC_TOOLS["ssh_run_alias"].tool()["inputSchema"]
+    assert schema["required"] == ["server", "alias_name"]
+    assert "target" not in schema["properties"]
+
+
+@pytest.mark.parametrize("name", ["ssh_create_server", "ssh_list_servers",
+                                  "ssh_update_server"])
+def test_config_tools_have_no_target(name):
+    schema = STATIC_TOOLS[name].tool()["inputSchema"]
+    assert "target" not in schema.get("properties", {})
+
+
+def test_target_call_uses_ephemeral_connection_and_closes_it():
+    conn = MagicMock()
+    conn.run.return_value = _ok_result()
+    p = MagicMock()
+    p.make_ephemeral.return_value = conn
+    with patch("mcp_server.pool", p):
+        result = _call("ssh_run", {
+            "target": {"host": "10.0.0.8", "user": "root", "password": "pw"},
+            "command": "hostname", "timeout": 0,
+        })
+    p.get.assert_not_called()
+    p.make_ephemeral.assert_called_once()
+    conn.close.assert_called_once()
+    text = _text(result)
+    assert text.startswith("Tool: ssh_run\nServer: root@10.0.0.8\n")
+    assert "pw" not in text
+
+
+def test_target_with_custom_port_in_label():
+    conn = MagicMock()
+    conn.run.return_value = _ok_result()
+    p = MagicMock()
+    p.make_ephemeral.return_value = conn
+    with patch("mcp_server.pool", p):
+        result = _call("ssh_run", {
+            "target": {"host": "10.0.0.8", "user": "root", "port": 2222,
+                       "password": "pw"},
+            "command": "hostname", "timeout": 0,
+        })
+    assert _text(result).startswith("Tool: ssh_run\nServer: root@10.0.0.8:2222\n")
+
+
+def test_target_secrets_redacted_in_argument_summaries():
+    text = _tool_args_summary("ssh_run", {
+        "target": {"host": "h", "user": "root", "password": "topsecret",
+                   "key_password": "passphrase-x", "sudo_password": "sudo-x"},
+        "command": "hostname",
+    })
+    assert "topsecret" not in text
+    assert "passphrase-x" not in text
+    assert "sudo-x" not in text
+    assert text.count("***REDACTED***") == 3
+
+
+def test_server_and_target_are_mutually_exclusive():
+    msg = _call_error("ssh_run", {
+        "server": "demo", "target": {"host": "h", "user": "u"},
+        "command": "x"})
+    assert "exactly one" in msg
+    msg2 = _call_error("ssh_run", {"command": "x"})
+    assert "exactly one" in msg2
+
+
+@pytest.mark.parametrize(("invalid", "field"), [
+    ({"port": "22"}, "port"),
+    ({"port": 22.5}, "port"),
+    ({"port": 65536}, "port"),
+    ({"password": 123}, "password"),
+    ({"scripts_dir": False}, "scripts_dir"),
+    ({"timeout": 0}, "timeout"),
+])
+def test_invalid_target_fields_are_rejected_before_creating_connection(invalid, field):
+    arguments = {"target": {"host": "h", "user": "u", **invalid},
+                 "command": "echo ok"}
+    with patch("mcp_server.pool") as mocked_pool:
+        message = _call_error("ssh_run", arguments)
+    assert f"target.{field}" in message
+    mocked_pool.make_ephemeral.assert_not_called()
+
+
+def test_config_only_tools_reject_target_with_a_reason():
+    for name, extra in (("ssh_run_alias", {"alias_name": "up"}),
+                        ("ssh_run_script", {"script_name": "a.sh"}),
+                        ("ssh_list_aliases", {})):
+        msg = _call_error(name, {
+            "target": {"host": "h", "user": "u"}, **extra})
+        assert "YAML" in msg, name
+
+
+def test_server_mode_still_builds_pooled_connection():
+    conn = MagicMock()
+    conn.run.return_value = _ok_result()
+    p = MagicMock()
+    p.get.return_value = conn
+    with patch("mcp_server.pool", p):
+        _call("ssh_run", {"server": "demo", "command": "x", "timeout": 0})
+    p.get.assert_called_once_with("demo")
+    conn.close.assert_not_called()  # pooled connections survive the call
+
+
 # ── Live integration (offline: live_server fixture skips) ───────
 @pytest.mark.live
 def test_live_ssh_run(live_server):
@@ -624,6 +757,38 @@ def test_live_ssh_run(live_server):
     result = resp["result"]
     assert result["isError"] is False
     assert "mcp-test-ok" in result["content"][0]["text"]
+
+
+@pytest.mark.live
+def test_live_target_run_uses_no_config():
+    """Run the live server's own host/password as a one-off target."""
+    import os
+    server = (os.environ.get("SSH_TEST_SERVER") or "").strip()
+    if not server:
+        pytest.skip("SSH_TEST_SERVER not set; live E2E tests skipped")
+    conn = mcp_server.pool.get(server)
+    target = {"host": conn.host, "user": conn.user, "port": conn.port,
+              "shell": conn.shell}
+    if conn.key_path:
+        target["key"] = conn.key_path
+        if conn.key_password:
+            target["key_password"] = conn.key_password
+    elif conn.password:
+        target["password"] = conn.password
+    else:
+        pytest.skip("live server has no reusable credentials")
+    with patch.object(mcp_server.pool, "get",
+                      side_effect=AssertionError("pool.get used!")) as get:
+        marker = "mcp-ephemeral-target-ok"
+        result = _call("ssh_run", {"target": target, "command": f"echo {marker}",
+                                   "timeout": 15})
+    get.assert_not_called()
+    text = _text(result)
+    assert result["isError"] is False
+    output = text.partition("\n\n")[2]
+    assert marker in output.splitlines()
+    secret = target.get("password") or target.get("key_password")
+    assert not secret or secret not in text
 
 
 @pytest.mark.live

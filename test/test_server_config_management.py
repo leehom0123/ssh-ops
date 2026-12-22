@@ -121,3 +121,40 @@ def test_mcp_create_update_delete_tools(pool, config):
     _mcp_call(4, "ssh_delete_server", {"server": "mcp-copy"})
     delete = _mcp_call(5, "ssh_delete_server", {"server": "mcp-demo"})
     assert delete["deleted"]
+
+
+# ── Ad-hoc targets: make_ephemeral (no YAML, no pool) ────────────
+def test_make_ephemeral_builds_unmanaged_connection(pool):
+    conn = pool.make_ephemeral({"host": "10.0.0.8", "user": "root",
+                                "port": 2222, "password": "pw"})
+    try:
+        assert conn.host == "10.0.0.8"
+        assert conn.port == 2222
+        assert conn.password == "pw"
+        assert conn.sudo_password == "pw"  # falls back to the login password
+        assert conn.auto_reconnect is False  # no background retry thread
+        assert conn._yml_path is None
+    finally:
+        conn.close()
+
+
+def test_make_ephemeral_rejects_invalid_targets(pool):
+    with pytest.raises(ValueError, match="Unknown target field"):
+        pool.make_ephemeral({"host": "h", "user": "u", "proxy": {}})
+    with pytest.raises(ValueError, match="non-empty host"):
+        pool.make_ephemeral({"host": " ", "user": "u"})
+    with pytest.raises(ValueError, match="target.port"):
+        pool.make_ephemeral({"host": "h", "user": "u", "port": "ssh"})
+    with pytest.raises(ValueError, match="Invalid target.shell"):
+        pool.make_ephemeral({"host": "h", "user": "u", "shell": "zsh"})
+    with pytest.raises(ValueError, match="host_key_checking"):
+        pool.make_ephemeral({"host": "h", "user": "u",
+                             "host_key_checking": "trust-me"})
+
+
+def test_make_ephemeral_leaves_no_trace(pool, servers_dir):
+    """No server YAML is written and nothing enters the pool cache."""
+    conn = pool.make_ephemeral({"host": "h", "user": "u", "password": "p"})
+    conn.close()
+    assert list(servers_dir.iterdir()) == []
+    assert pool._pool == {}

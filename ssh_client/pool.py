@@ -43,6 +43,64 @@ class ConnectionPool:
             self._pool[key] = conn
             return conn
 
+    _TARGET_STRING_FIELDS = {"host", "user", "password", "key", "key_password",
+                             "sudo_password", "shell", "scripts_dir",
+                             "host_key_checking"}
+    _TARGET_INTEGER_FIELDS = {"port": (1, 65535), "timeout": (1, None)}
+
+    @staticmethod
+    def make_ephemeral(target: dict) -> SSHConnection:
+        """Build an unmanaged SSHConnection from an ad-hoc target dict.
+
+        Nothing is read from or written to the servers dir and the
+        connection never enters the pool; the caller closes it when the
+        operation ends. Reconnect is disabled so a failed one-off
+        connection cannot leave a background retry loop behind.
+        """
+        cfg = ConnectionPool.validate_target(target)
+        cfg["auto_reconnect"] = False
+        return SSHConnection(cfg)
+
+    @classmethod
+    def validate_target(cls, target: dict) -> dict:
+        """Validate and normalize an ad-hoc target without opening a connection."""
+        if not isinstance(target, dict):
+            raise ValueError("target must be an object")
+        unknown = sorted(target.keys() - cls._TARGET_STRING_FIELDS
+                         - cls._TARGET_INTEGER_FIELDS.keys())
+        if unknown:
+            raise ValueError(f"Unknown target field(s): {', '.join(unknown)}")
+        for field in ("host", "user"):
+            if not isinstance(target.get(field), str) or not target[field].strip():
+                raise ValueError(f"target must contain a non-empty {field}")
+        for field in sorted(target.keys() & cls._TARGET_STRING_FIELDS):
+            if not isinstance(target[field], str):
+                raise ValueError(f"Invalid target.{field}: expected a string")
+        if "shell" in target and target["shell"] not in conf.CMD_TEMPLATES:
+            raise ValueError(
+                "Invalid target.shell; "
+                f"expected one of {sorted(conf.CMD_TEMPLATES)}"
+            )
+        if ("host_key_checking" in target
+                and target["host_key_checking"] not in conf.HOST_KEY_MODES):
+            raise ValueError(
+                f"Invalid target.host_key_checking; expected one of {conf.HOST_KEY_MODES}"
+            )
+        cfg = dict(target)
+        for field, (minimum, maximum) in cls._TARGET_INTEGER_FIELDS.items():
+            if field not in cfg:
+                continue
+            value = cfg[field]
+            if type(value) is not int and not (
+                isinstance(value, float) and value.is_integer()
+            ):
+                raise ValueError(f"Invalid target.{field}: expected an integer")
+            if value < minimum or (maximum is not None and value > maximum):
+                limits = f"{minimum}–{maximum}" if maximum is not None else f">= {minimum}"
+                raise ValueError(f"Invalid target.{field}: expected {limits}")
+            cfg[field] = int(value)
+        return cfg
+
     def create_server(self, server_name: str, config: dict) -> dict:
         """Create a server YAML file without overwriting an existing config."""
         key, config_path = self._config_target(server_name)

@@ -32,6 +32,7 @@ description: >
 - 临时检查用 `run`。命令含复杂引号、`$` 或多行内容时，用 `run -` 配合带引号的 heredoc，避免本地 shell 提前展开。
 - 小配置和日志片段用文本读写命令；二进制、大文件或需要完整保留的文本用上传下载，不拼接分页结果作为无损副本。
 - 可能超过单次等待时间的操作用后台任务，保存返回的任务 ID 并查询状态。后台任务仅支持 bash 服务器。
+- 目标机器没有 YAML 条目且只是临时操作时，用临时凭据直连，不必先建配置：`python cli.py run '<命令>' --host H --user U --password P`（或 `--key`）。不写入服务器目录，连接随命令结束关闭；别名和脚本目录类命令仍要求已配置的服务器。
 - 部署先读取[部署专章](docs/deploy.md)，再生成并执行项目脚本，不临时拼接一串发布命令。
 
 ## 命令速查
@@ -49,6 +50,7 @@ description: >
 | 文本读写 | `read-file <remote>`、`write-file <remote> < input.txt` |
 | 长任务 | `job-start '<command>'` → `job-status <id>`；需终止时用 `job-kill <id>` |
 | 任务列表 | `job-list` |
+| 临时主机（不建配置） | `run '<command>' --host H --user U --password P`（选项见 [CLI 参考](docs/cli.md)） |
 
 服务器配置的创建、更新、复制与删除用 `create-server`、`update-server`、`copy-server`、`delete-server` 完成（语法见 [CLI 参考](docs/cli.md)）。查看配置走 `list-servers` 和 `list-aliases`，不要直接打开或直接修改服务器目录里的 YAML 文件；`create-server` 把你写好的 YAML 作为输入文件安装进服务器目录，远端操作不改动本地配置。
 

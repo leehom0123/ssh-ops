@@ -23,24 +23,30 @@ description: >
 | `ssh_update_server` | `server, config, replace=false` | 递归合并或整份替换配置 |
 | `ssh_copy_server` | `source_server, target_server` | 复制本地配置，拒绝覆盖 |
 | `ssh_delete_server` | `server` | 删除本地配置 |
-| `ssh_run` | `server, command, timeout=300, sudo=false` | 执行远端命令 |
+| `ssh_run` | `server/target, command, timeout=300, sudo=false` | 执行远端命令 |
 | `ssh_upload_script` | `server, local_path, script_name?, run_immediately=false, timeout=300, overwrite=true, sudo=false` | 上传到脚本目录，可立即执行 |
-| `ssh_upload_file` | `server, local_path, remote_path, timeout=300, overwrite=true, sudo=false, executable=false` | 上传单文件到指定路径 |
+| `ssh_upload_file` | `server/target, local_path, remote_path, timeout=300, overwrite=true, sudo=false, executable=false` | 上传单文件到指定路径 |
 | `ssh_run_script` | `server, script_name, timeout=300, sudo=false` | 执行脚本目录中的脚本 |
 | `ssh_list_scripts` | `server, sudo=false` | 列出远端脚本 |
-| `ssh_read_file` | `server, remote_path, offset=0, max_bytes=65536, sudo=false` | 读取 UTF-8 文本字节片段，分页字段见结果摘要 |
-| `ssh_write_file` | `server, remote_path, content, append=false, sudo=false` | 写入或追加 UTF-8 文本 |
-| `ssh_job_start` | `server, command, name?, timeout=0, workdir?, sudo=false` | 启动 bash 后台任务，返回任务 ID |
-| `ssh_job_status` | `server, job_id, tail_lines=100` | 状态、退出码及日志尾部 |
-| `ssh_job_kill` | `server, job_id` | 向任务进程组发送终止信号 |
-| `ssh_job_list` | `server, clean_days=0, sudo=false` | 列出任务；非零清理阈值可能删除任务目录 |
+| `ssh_read_file` | `server/target, remote_path, offset=0, max_bytes=65536, sudo=false` | 读取 UTF-8 文本字节片段，分页字段见结果摘要 |
+| `ssh_write_file` | `server/target, remote_path, content, append=false, sudo=false` | 写入或追加 UTF-8 文本 |
+| `ssh_job_start` | `server/target, command, name?, timeout=0, workdir?, sudo=false` | 启动 bash 后台任务，返回任务 ID |
+| `ssh_job_status` | `server/target, job_id, tail_lines=100` | 状态、退出码及日志尾部 |
+| `ssh_job_kill` | `server/target, job_id` | 向任务进程组发送终止信号 |
+| `ssh_job_list` | `server/target, clean_days=0, sudo=false` | 列出任务；非零清理阈值可能删除任务目录 |
 | `ssh_list_servers` | 无 | 列出本地服务器配置 |
-| `ssh_download` | `server, remote_path, local_path, pattern?, timeout=300, overwrite=true, sudo=false` | 下载文件或目录，可按文件名正则过滤 |
-| `ssh_download_file` | `server, remote_path, local_path, timeout=300, overwrite=true, sudo=false` | 指定路径下载，复用下载实现 |
+| `ssh_download` | `server/target, remote_path, local_path, pattern?, timeout=300, overwrite=true, sudo=false` | 下载文件或目录，可按文件名正则过滤 |
+| `ssh_download_file` | `server/target, remote_path, local_path, timeout=300, overwrite=true, sudo=false` | 指定路径下载，复用下载实现 |
 | `ssh_download_script` | `server, script_name, local_path, timeout=300, overwrite=true, sudo=false` | 从脚本目录下载 |
 | `ssh_upload_all_scripts` | `server, sudo=false` | 批量上传别名脚本 |
 | `ssh_run_alias` | `server, alias_name` | 使用 YAML 权限与超时执行别名 |
 | `ssh_list_aliases` | `server` | 列出本地别名定义 |
+
+表中 `server/target` 表示两者必选其一。`target` 可传入 `{host, user, port?, password?, key?, key_password?, sudo_password?, shell?, timeout?, scripts_dir?, host_key_checking?}`。这类调用不读写服务器目录，连接随调用结束关闭。别名、脚本目录和配置管理工具继续使用表中原有参数。
+
+`host_key_checking` 只为本次调用覆盖全局策略。`insecure` 会跳过认证前探测和 SOCKS5 连接的主机密钥校验，直连时仍可能因已加载的密钥不匹配而失败。见[主机密钥规则](../SECURITY.md#documented-limitations)。
+
+`target.timeout` 以正整数秒设置 SSH 超时。读取文本和直接写入文本（不使用 sudo）时，SFTP 使用这个值。`ssh_run` 在工具自身的 `timeout` 为零时也用它。`ssh_job_start` 的顶层 `timeout` 表示任务运行时限。
 
 必填字符串不能为空；未知参数会被拒绝。`ssh_read_file` 的 offset/max_bytes 显式 null 使用默认值，其他可选参数不应随意传 null。普通 timeout 和任务 timeout 含义不同，精确调整公式见[超时规则](docs/reference.md#security)。不要把工具注解当权限控制；任务列表命令带上清理参数时就会删除远端内容。
 

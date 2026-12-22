@@ -28,8 +28,24 @@ Put options after all positional arguments. Only the contiguous trailing block o
 | `--clean-days N` | `job-list`: cleanup threshold, default 0 (keep everything) |
 | `--no-overwrite` | `upload-file`, `download`, `download-file`, `download-script`: fail if destination exists |
 | `--replace` | `update-server`: replace the whole YAML object |
+| `--host H`, `--user U`, `--port N`, `--password P`, `--key PATH`, `--key-password P`, `--shell S`, `--host-key-checking M` | Ad-hoc target options; replace the `<server>` positional (see below) |
 
 Recognition is not applicability: the parser consumes these flags even for commands that do not use them. In particular, `alias` ignores CLI sudo/timeout and uses its YAML settings; `upload-all` and `list-scripts` ignore CLI timeout. Read/write and job control use internal operation timeouts. There is no `--overwrite`, `--tail-lines`, or `--max-bytes` CLI option.
+
+## Ad-hoc target (`--host`)
+
+To run one of the subcommands below without a YAML entry, put the subcommand first and pass the target as trailing options. If the first payload word is itself a subcommand name, put `--` before the payload to select an ad-hoc target.
+
+```bash
+python cli.py run "hostname" --host 10.66.1.3 --user root --password '...' --shell bash
+```
+
+- Applies to `run`, `upload-file`, `download`, `download-file`, `read-file`, `write-file`, `job-start`, `job-status`, `job-kill`, `job-list`. `--host` and `--user` are required; the other options are optional.
+- Nothing is read from or written to the servers dir, and the connection closes when the command ends.
+- `--host-key-checking tofu|strict|insecure` overrides the global policy for this connection. `tofu` records first-seen keys and `strict` requires a trusted key. `insecure` skips the pre-authentication probe and SOCKS5 host-key verification. Direct connections can still reject a mismatch against loaded keys. See the [host-key rules](../SECURITY.md#documented-limitations).
+- Background jobs on such a connection store state under `scripts_dir/.jobs` (default `/home/<user>/scripts/.jobs`; an MCP target can set `scripts_dir` explicitly). Keep the same user between calls so a job stays visible to `job-status`.
+- `alias`, `list-aliases`, `upload`, `upload-all`, `run-script`, `list-scripts`, and `download-script` need the YAML-defined aliases and `scripts_dir`; with `--host` they exit 1 with an explanatory error.
+- Values passed with `--password` and `--key-password` are visible in the local process list while the command runs.
 
 ## Local configuration commands
 
