@@ -44,7 +44,7 @@ security:
 - `server`: defaults for the five connection-policy fields shown above.
 - `security`: global command-filter/template defaults, described under [Security](#security).
 
-Global defaults and the server directory are read at import time. Connection objects are cached. After editing files externally, restart a persistent MCP process for predictable reloads. The connection path re-reads global proxy configuration, but a proxy already resolved onto a cached connection can retain its earlier value; do not rely on live proxy toggling.
+Global defaults and the server directory are read at import time. Cached connections are rebuilt when a server's YAML (or an `extends` base it includes) changes on disk, so external edits take effect on the next request without a restart; a connection already established keeps its live transport until that next request. The connection path re-reads global proxy configuration, but a proxy already resolved onto a cached connection can retain its earlier value; do not rely on live proxy toggling.
 
 ### Server YAML fields
 
@@ -149,9 +149,9 @@ Generated helper arguments are quoted for the chosen shell. Script-name validati
 |---|---|
 | `tofu` | Pre-authentication probe checks checkout-local `known_hosts`; unknown key types are recorded; a changed stored key of the same type is rejected |
 | `strict` | Pre-authentication probe requires a matching key in checkout-local `known_hosts`; system known_hosts alone is not sufficient |
-| `insecure` | Skips the probe and uses permissive missing-key handling; existing loaded key mismatches can still be rejected by Paramiko on the direct path |
+| `insecure` | Skips the probe; direct connections start from an empty key store and accept any key, so a stored key that changed is not rejected either |
 
-The direct SSH client also loads system host keys and the checkout-local file. Nondefault ports use `[host]:port`. Verify fingerprints out of band before trusting a first connection. For a legitimate rotation, verify the replacement before changing the local entry; do not blindly delete it. A warning is printed if TOFU persistence fails, so successful connection does not guarantee durable enrollment.
+The direct SSH client also loads system host keys and the checkout-local file (`tofu`/`strict` only). Nondefault ports use `[host]:port`. Verify fingerprints out of band before trusting a first connection. For a legitimate rotation, verify the replacement, then clear the stale entry with the CLI `forget-host-key <name>` / `forget-host-key --host H [--port N]` or the MCP `ssh_forget_host_key` tool; both remove the endpoint's entries and discard the cached connection. A warning is printed if TOFU persistence fails, so successful connection does not guarantee durable enrollment.
 
 In `tofu`/`strict` mode, the proxy authentication connection also checks its own negotiated host key before sending credentials, using the same rules as the separate probe. Direct SSH checks its authentication connection through Paramiko's loaded host-key policy.
 

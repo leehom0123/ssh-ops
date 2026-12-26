@@ -24,7 +24,7 @@ from .config import (
     load_yaml,
     unmangle_msys_argv,
 )
-from .connection import SSHConnection
+from .connection import SSHConnection, forget_host_key
 from .jobs import JobStore
 from .pool import ConnectionPool, pool
 
@@ -40,7 +40,7 @@ _CONFIG_ATTRS = frozenset((
 __all__ = [
     "SSHConnection", "ConnectionPool", "pool", "JobStore", "config",
     "SSHOperationError", "load_yaml", "load_global_config",
-    "unmangle_msys_argv",
+    "unmangle_msys_argv", "forget_host_key",
 ] + sorted(_CONFIG_ATTRS)
 
 

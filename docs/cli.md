@@ -42,7 +42,7 @@ python cli.py run "hostname" --host 10.66.1.3 --user root --password '...' --she
 
 - Applies to `run`, `upload-file`, `download`, `download-file`, `read-file`, `write-file`, `job-start`, `job-status`, `job-kill`, `job-list`. `--host` and `--user` are required; the other options are optional.
 - Nothing is read from or written to the servers dir, and the connection closes when the command ends.
-- `--host-key-checking tofu|strict|insecure` overrides the global policy for this connection. `tofu` records first-seen keys and `strict` requires a trusted key. `insecure` skips the pre-authentication probe and SOCKS5 host-key verification. Direct connections can still reject a mismatch against loaded keys. See the [host-key rules](../SECURITY.md#documented-limitations).
+- `--host-key-checking tofu|strict|insecure` overrides the global policy for this connection. `tofu` records first-seen keys and `strict` requires a trusted key; both reject a key that changed since it was stored. `insecure` skips the pre-authentication probe, SOCKS5 host-key verification, and loaded-key checks entirely, so any key is accepted. See the [host-key rules](../SECURITY.md#documented-limitations).
 - Background jobs on such a connection store state under `scripts_dir/.jobs` (default `/home/<user>/scripts/.jobs`; an MCP target can set `scripts_dir` explicitly). Keep the same user between calls so a job stays visible to `job-status`.
 - `alias`, `list-aliases`, `upload`, `upload-all`, `run-script`, `list-scripts`, and `download-script` need the YAML-defined aliases and `scripts_dir`; with `--host` they exit 1 with an explanatory error.
 - Values passed with `--password` and `--key-password` are visible in the local process list while the command runs.
@@ -56,8 +56,10 @@ python cli.py run "hostname" --host 10.66.1.3 --user root --password '...' --she
 | `python cli.py update-server <name> <patch.yml> [--replace]` | Recursively merge mappings; replace arrays/scalars, or replace the whole object |
 | `python cli.py copy-server <source> <new-name>` | Copy YAML bytes and permission bits; existing destination is an error |
 | `python cli.py delete-server <name>` | Delete the local YAML, not anything on the remote server |
+| `python cli.py forget-host-key <name>` | Remove the endpoint's stored host keys and discard its cached connection |
+| `python cli.py forget-host-key --host H [--port N]` | Same for a raw endpoint; `--port` is rejected with a server name |
 
-Mutation commands print JSON results. Name validation, storage, inheritance, and cache invalidation are defined in the [configuration reference](reference.md#configuration).
+Mutation commands print JSON results. Name validation, storage, inheritance, and cache invalidation are defined in the [configuration reference](reference.md#configuration). `forget-host-key` prints `{"host": "<endpoint>", "removed": true|false}` (`"server"` added for a configured name); removing nothing is not an error.
 
 ## Execution and scripts
 

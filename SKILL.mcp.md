@@ -13,7 +13,7 @@ description: >
 
 Call `ssh_list_servers` first, then use `ssh_list_aliases` to confirm aliases. Change server configurations only through the create/update/copy/delete tools below; do not read or edit the YAML files directly. When a user-named server is missing from the list, offer the closest names as candidates, or collect host, user, and authentication and create it with `ssh_create_server`. Configuration and runtime semantics are maintained in the [runtime reference](docs/reference.md). For CLI use, see [SKILL.md](SKILL.md).
 
-## 22 static tools
+## 23 static tools
 
 Each row corresponds to [STATIC_TOOLS](mcp_server.py). Parameters without `?` or `=` are required; `?` means optional with a null default, and `=value` gives an optional parameter's default. Paths, names, commands, and content are strings; timeout/offset/max_bytes/tail_lines/clean_days are nonnegative numbers; other switches are booleans. The `config` object carries top-level keys `server` (connection fields; `host` and `user` are required unless `extends` names base files), optional `extends` (list of YAML files in the servers dir), and optional `aliases` (objects with `name` and exactly one of `inline` or `script`); the field table is in the [runtime reference](docs/reference.md#configuration).
 
@@ -23,6 +23,7 @@ Each row corresponds to [STATIC_TOOLS](mcp_server.py). Parameters without `?` or
 | `ssh_update_server` | `server, config, replace=false` | Recursively merge or replace the configuration |
 | `ssh_copy_server` | `source_server, target_server` | Copy local configuration; refuse overwrite |
 | `ssh_delete_server` | `server` | Delete local configuration |
+| `ssh_forget_host_key` | `server`, or `host, port=22` | Drop stored host keys after a verified rotation; also discards the server's cached connection |
 | `ssh_run` | `server/target, command, timeout=300, sudo=false` | Execute a remote command |
 | `ssh_upload_script` | `server, local_path, script_name?, run_immediately=false, timeout=300, overwrite=true, sudo=false` | Upload into the script directory; optionally execute |
 | `ssh_upload_file` | `server/target, local_path, remote_path, timeout=300, overwrite=true, sudo=false, executable=false` | Upload one file to an explicit path |
@@ -44,7 +45,7 @@ Each row corresponds to [STATIC_TOOLS](mcp_server.py). Parameters without `?` or
 
 `server/target` marks tools that require exactly one of the two. A `target` object connects without a YAML entry: `{host, user, port?, password?, key?, key_password?, sudo_password?, shell?, timeout?, scripts_dir?, host_key_checking?}`. Nothing is read from or written to the servers dir, and the connection closes when the call ends. Alias, script-directory, and configuration tools require their usual parameters.
 
-`host_key_checking` overrides the global policy for the call. `insecure` skips the pre-authentication probe and SOCKS5 host-key verification. Direct connections can still reject mismatches against loaded keys. See the [host-key rules](SECURITY.md#documented-limitations).
+`host_key_checking` overrides the global policy for the call. `insecure` skips the pre-authentication probe, SOCKS5 host-key verification, and loaded-key checks entirely, so any key is accepted. See the [host-key rules](SECURITY.md#documented-limitations).
 
 `target.timeout` sets the SSH timeout in positive whole seconds. Text file reads and writes without sudo use it for SFTP, and `ssh_run` uses it when the tool-level `timeout` is zero. The top-level timeout of `ssh_job_start` is the job lifetime.
 
@@ -54,7 +55,7 @@ Required strings cannot be empty; unknown arguments are rejected. Explicit null 
 
 Each alias can generate a zero-argument tool named `ssh_alias.<server>.<name>`. Unsupported characters are replaced, names are limited to 128 characters, and collisions receive a digest and, if necessary, a counter. Use the actual `tools/list` result rather than constructing names yourself.
 
-Discovery is cached for 10 seconds. MCP configuration CRUD invalidates it, but external file edits do not guarantee cached connections reload. Tool-list changes are not pushed to clients. Alias configuration and path restrictions are described in the [runtime reference](docs/reference.md).
+Discovery is cached for 10 seconds. MCP configuration CRUD invalidates it; external file edits are picked up when a cached connection's YAML changes on disk, but tool-list changes are not pushed to clients. Alias configuration and path restrictions are described in the [runtime reference](docs/reference.md).
 
 ## Transports and registration
 

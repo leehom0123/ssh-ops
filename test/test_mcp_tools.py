@@ -203,6 +203,7 @@ EXPECTED_STATIC_TOOL_NAMES = [
     "ssh_download",
     "ssh_download_file",
     "ssh_download_script",
+    "ssh_forget_host_key",
     "ssh_job_kill",
     "ssh_job_list",
     "ssh_job_start",
@@ -222,9 +223,9 @@ EXPECTED_STATIC_TOOL_NAMES = [
 ]
 
 
-def test_static_tools_has_22_expected_names():
+def test_static_tools_has_23_expected_names():
     assert sorted(STATIC_TOOLS) == EXPECTED_STATIC_TOOL_NAMES
-    assert len(STATIC_TOOLS) == 22
+    assert len(STATIC_TOOLS) == 23
 
 
 def test_static_tools_match_fresh_import():
@@ -241,7 +242,7 @@ def test_static_tools_match_fresh_import():
 def test_tool_specs_include_all_static_tools_with_handlers():
     specs = _tool_specs()
     assert set(STATIC_TOOLS) <= set(specs)
-    assert len(specs) >= 22
+    assert len(specs) >= 23
     for name, spec in specs.items():
         assert callable(spec.handler), name
 

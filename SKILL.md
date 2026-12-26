@@ -52,7 +52,7 @@ Server operations in the table are prefixed with `python cli.py <server>`. Full 
 | List jobs | `job-list` |
 | One-off host, no config | `run '<command>' --host H --user U --password P` (options in the [CLI reference](docs/cli.md)) |
 
-Create, update, copy, and delete server configurations with `create-server`, `update-server`, `copy-server`, and `delete-server` (syntax in the [CLI reference](docs/cli.md)). Read configuration through `list-servers` and `list-aliases` instead of opening the YAML files, and do not edit the files under the servers directory by hand. `create-server` takes the YAML you wrote as an input file and installs it; remote operations never touch local configuration.
+Create, update, copy, and delete server configurations with `create-server`, `update-server`, `copy-server`, and `delete-server` (syntax in the [CLI reference](docs/cli.md)). Read configuration through `list-servers` and `list-aliases` instead of opening the YAML files, and do not edit the files under the servers directory by hand. `create-server` takes the YAML you wrote as an input file and installs it; remote operations never touch local configuration. After a verified host key rotation (a rebuilt or reimaged machine), clear the stale entry with `forget-host-key` instead of editing `known_hosts`.
 
 ## Important rules
 

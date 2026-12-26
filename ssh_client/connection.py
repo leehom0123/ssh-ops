@@ -5,12 +5,14 @@ reconnect policy, per-command channels), the security filter and the
 shell command templates. Transfer and job behaviour live in the mixed-in
 modules ``transfer.py`` and ``jobs.py``.
 """
+import os
 import re
 import shlex
 import socket
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
@@ -19,6 +21,58 @@ import paramiko
 from . import config
 from .jobs import JobsMixin
 from .transfer import TransferMixin
+
+
+def _host_key_display(host: str, port: int) -> str:
+    """Return the known_hosts key for an endpoint ([host]:port off 22)."""
+    return host if port == 22 else f"[{host}]:{port}"
+
+
+def forget_host_key(host: str, port: int = 22) -> dict:
+    """Remove stored host keys for one endpoint from known_hosts.
+
+    The sanctioned path after a legitimate key rotation (a rebuilt or
+    reimaged machine): delete the stale entry here, then let the next
+    connection re-record the replacement under tofu (or re-verify it
+    manually under strict). Removing nothing is not an error, so the
+    call is idempotent.
+
+    Lines are filtered textually (by endpoint token) rather than through
+    paramiko.HostKeys: that keeps comment and unparseable lines intact,
+    removes every key type at once, and avoids the MultiValueDict pop
+    semantics of duplicate keytype entries (paramiko 5 keeps them).
+    """
+    if not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ValueError(f"Invalid port: {port!r}; expected 1-65535")
+    display = _host_key_display(host, port)
+    with config._KNOWN_HOSTS_LOCK:
+        if not config.KNOWN_HOSTS_PATH.exists():
+            return {"host": display, "removed": False}
+        original = config.KNOWN_HOSTS_PATH.read_text(encoding="utf-8")
+        kept, removed = [], False
+        for line in original.splitlines():
+            # A line's host list can name several comma-separated endpoints;
+            # a rotation invalidates the whole row.
+            if any(token == display for token in line.split(" ", 1)[0].split(",")):
+                removed = True
+                continue
+            kept.append(line)
+        if removed:
+            payload = "\n".join(kept)
+            if payload:
+                payload += "\n"
+            temp = config.KNOWN_HOSTS_PATH.with_name(
+                f".{config.KNOWN_HOSTS_PATH.name}.{uuid.uuid4().hex}.tmp")
+            try:
+                temp.write_text(payload, encoding="utf-8")
+                os.replace(temp, config.KNOWN_HOSTS_PATH)
+            except OSError as e:
+                if temp.exists():
+                    temp.unlink()
+                raise OSError(
+                    f"Could not update {config.KNOWN_HOSTS_PATH}: {e}"
+                ) from e
+    return {"host": display, "removed": removed}
 
 
 class SSHConnection(TransferMixin, JobsMixin):
@@ -163,8 +217,19 @@ class SSHConnection(TransferMixin, JobsMixin):
         self._connect_direct()
 
     def _make_client(self) -> paramiko.SSHClient:
-        """Create an SSHClient preloaded with trusted host keys."""
+        """Create an SSHClient preloaded with trusted host keys.
+
+        Insecure mode starts from an empty key store: Paramiko consults the
+        missing-host-key policy only for hosts it has not seen and raises
+        BadHostKeyException directly for a stored-but-changed key, so
+        loading known_hosts here would reject exactly the mismatches
+        'insecure' promises to accept. The policy (AutoAdd) accepts every
+        key against this empty store instead.
+        """
         c = paramiko.SSHClient()
+        if self.host_key_checking == "insecure":
+            c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            return c
         c.load_system_host_keys()
         if config.KNOWN_HOSTS_PATH.exists():
             try:
@@ -172,10 +237,7 @@ class SSHConnection(TransferMixin, JobsMixin):
             except Exception as e:
                 print(f"Warning: could not load {config.KNOWN_HOSTS_PATH}: {e}",
                       file=sys.stderr)
-        if self.host_key_checking == "insecure":
-            c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        else:
-            c.set_missing_host_key_policy(paramiko.RejectPolicy())
+        c.set_missing_host_key_policy(paramiko.RejectPolicy())
         return c
 
     def _make_socket(self, proxy: Optional[dict]):
@@ -217,9 +279,7 @@ class SSHConnection(TransferMixin, JobsMixin):
         self._check_or_record_host_key(key)
 
     def _host_key_display(self) -> str:
-        if self.port == 22:
-            return self.host
-        return f"[{self.host}]:{self.port}"
+        return _host_key_display(self.host, self.port)
 
     def _check_or_record_host_key(self, key):
         display = self._host_key_display()
@@ -239,7 +299,9 @@ class SSHConnection(TransferMixin, JobsMixin):
                         f"key changed (stored fingerprint "
                         f"{stored.get_fingerprint().hex()}, server presented "
                         f"{key.get_fingerprint().hex()}). Possible MITM; "
-                        "refusing to connect."
+                        "refusing to connect. For a legitimate rotation, "
+                        "verify the new fingerprint and clear the stale entry "
+                        "with forget-host-key (CLI) or ssh_forget_host_key (MCP)."
                     )
                 return
             if self.host_key_checking == "strict":

@@ -2,7 +2,8 @@
 
 One YAML file per server under ``config.SERVERS_DIR``; the pool caches one
 SSHConnection per server name. create/update/copy/delete here are the
-only functions that mutate local config files.
+only functions that mutate server YAML files; forget_host_key clears
+stored host keys from known_hosts and drops the matching cached connection.
 """
 import os
 import re
@@ -15,7 +16,7 @@ from typing import Dict
 import yaml
 
 from . import config as conf
-from .connection import SSHConnection
+from .connection import SSHConnection, forget_host_key
 
 
 class ConnectionPool:
@@ -23,6 +24,7 @@ class ConnectionPool:
 
     def __init__(self):
         self._pool: Dict[str, SSHConnection] = {}
+        self._config_mtimes: Dict[str, float] = {}
         self._lock = threading.Lock()
 
     def get(self, server_name: str) -> SSHConnection:
@@ -32,16 +34,85 @@ class ConnectionPool:
         server can never create two SSHConnection objects (each would hold
         its own transport). The returned connection supports concurrent
         commands on independent channels.
+
+        A cached connection is rebuilt when the server's YAML (or an
+        ``extends`` base file it includes) has changed on disk since the
+        connection was created, so external edits take effect without a
+        pool tool call or process restart.
         """
         key, _ = self._config_target(server_name)
-        with self._lock:
-            if key in self._pool:
-                return self._pool[key]
-            yml_path = self._resolve_config_path(key)
-            data = self._load_config(key)
-            conn = SSHConnection(data["server"], data.get("aliases", []), yml_path)
-            self._pool[key] = conn
-            return conn
+        stale = None
+        try:
+            with self._lock:
+                if key in self._pool:
+                    if self._config_mtimes.get(key) == self._config_fingerprint(key):
+                        return self._pool[key]
+                    stale = self._pool.pop(key)
+                    self._config_mtimes.pop(key, None)
+                yml_path = self._resolve_config_path(key)
+                data = self._load_config(key)
+                conn = SSHConnection(data["server"], data.get("aliases", []), yml_path)
+                self._pool[key] = conn
+                self._config_mtimes[key] = self._config_fingerprint(key)
+        finally:
+            if stale is not None:
+                stale.close()
+        return conn
+
+    @staticmethod
+    def _config_fingerprint(key: str) -> tuple:
+        """Sorted mtimes of the server YAML and its extends bases.
+
+        An unreadable file contributes 0.0, so a file that later becomes
+        readable (or vice versa) changes the fingerprint and rebuilds the
+        cached connection rather than trusting a stale one.
+        """
+        config_path = conf.SERVERS_DIR / f"{key}.yml"
+        paths = [config_path]
+        try:
+            raw = conf.load_yaml(str(config_path))
+        except Exception:
+            raw = {}
+        for ext in raw.get("extends") or []:
+            paths.append(config_path.parent / str(ext))
+        stamps = []
+        for p in paths:
+            try:
+                stamps.append(p.stat().st_mtime)
+            except OSError:
+                stamps.append(0.0)
+        return tuple(sorted(stamps))
+
+    def forget_host_key(self, server_name: str = None, host: str = None,
+                        port: int = 22) -> dict:
+        """Drop stored host keys for a server (by its YAML) or a raw endpoint.
+
+        One of ``server_name``/``host`` is required. For a configured server
+        the cached connection is discarded too, so the next operation probes
+        and records the current key instead of reusing a live session that
+        predates a rotation.
+        """
+        if server_name is not None:
+            if host is not None:
+                raise ValueError("Pass either server_name or host, not both")
+            key, _ = self._config_target(server_name)
+            with self._lock:
+                conn = self._pool.get(key)
+            if conn is not None:
+                host, port = conn.host, conn.port
+            else:
+                # Not connected yet: resolve the endpoint through the same
+                # inheritance loader connect() would use.
+                srv = self._load_config(key)["server"]
+                host = srv["host"]
+                port = int(srv.get("port", 22))
+            result = forget_host_key(host, port)
+            self._discard(key)
+            result["server"] = key
+            return result
+        if not isinstance(host, str) or not host.strip():
+            raise ValueError("forget_host_key requires server_name or a non-empty host")
+        return forget_host_key(host.strip(), port)
 
     _TARGET_STRING_FIELDS = {"host", "user", "password", "key", "key_password",
                              "sudo_password", "shell", "scripts_dir",
@@ -259,6 +330,7 @@ class ConnectionPool:
         with self._lock:
             connections = list(self._pool.values())
             self._pool.clear()
+            self._config_mtimes.clear()
         for conn in connections:
             conn.close()
 

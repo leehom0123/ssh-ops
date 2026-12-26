@@ -51,7 +51,7 @@ agent 安装见[安装指南](docs/install.md)，可选择装载 CLI 技能或�
 | 文档 | 定位 |
 |---|---|
 | [SKILL.md](SKILL.md) | CLI 形态的 agent 入口与命令速查 |
-| [SKILL.mcp.md](SKILL.mcp.md) | MCP 注册、22 个静态工具与动态别名工具 |
+| [SKILL.mcp.md](SKILL.mcp.md) | MCP 注册、23 个静态工具与动态别名工具 |
 | [CLI 参考](docs/cli.md) | CLI 的准确语法、选项、默认值与输出 |
 | [运行参考](docs/reference.md) | YAML 字段、安全、传输与任务语义、HTTP 协议 |
 | [安装](docs/install.md) | agent 安装与验证 |

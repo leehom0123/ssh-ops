@@ -50,7 +50,10 @@ MCP_INSTRUCTIONS = (
     "the connection closes when the call ends. "
     "Use ssh_read_file/ssh_write_file for small text files (no download); "
     "use ssh_job_start/ssh_job_status/ssh_job_kill/ssh_job_list for commands "
-    "that outlive one request timeout (bash servers)."
+    "that outlive one request timeout (bash servers). "
+    "After a verified host key rotation (a rebuilt or reimaged machine), "
+    "clear the stale entry with ssh_forget_host_key instead of editing "
+    "known_hosts by hand."
 )
 TOOL_NAME_MAX_LENGTH = 128
 SECRET_FIELDS = {
@@ -526,6 +529,12 @@ def _handle_ssh_delete_server(args: dict) -> dict:
     return _json_text(result)
 
 
+def _handle_ssh_forget_host_key(args: dict) -> dict:
+    result = pool.forget_host_key(server_name=args["server"],
+                                  host=args["host"], port=args["port"] or 22)
+    return _json_text(result)
+
+
 def _handle_ssh_job_start(args: dict) -> dict:
     with _connection(args) as conn:
         result = conn.job_start(
@@ -703,6 +712,27 @@ STATIC_TOOLS = {
         args=(SERVER_ARG,),
         annotations={"readOnlyHint": False, "destructiveHint": True},
         handler=_handle_ssh_delete_server,
+    ),
+    "ssh_forget_host_key": ToolSpec(
+        name="ssh_forget_host_key",
+        title="Forget Stored Host Key",
+        description=(
+            "Remove stored host keys for one endpoint so the next "
+            "connection re-records the current key (tofu) or accepts it "
+            "after manual verification (strict). Use after a verified key "
+            "rotation, e.g. a rebuilt or reimaged machine. Exactly one of "
+            "server (resolves host and port from its YAML) or host "
+            "(+ optional port) is required."
+        ),
+        args=(
+            _arg("server", "string",
+                 "Configured server name; provide either server or host"),
+            _arg("host", "string",
+                 "Raw endpoint host; provide either server or host"),
+            _arg("port", "number", "Endpoint port (with host; default 22)"),
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": True},
+        handler=_handle_ssh_forget_host_key,
     ),
     "ssh_run": ToolSpec(
         name="ssh_run",

@@ -13,7 +13,7 @@ description: >
 
 本文件是中文参考，默认英文入口位于根目录的 [SKILL.mcp.md](../SKILL.mcp.md)。先调用 `ssh_list_servers`，再用 `ssh_list_aliases` 确认别名。服务器配置的增删改只用下方的 create/update/copy/delete 工具，不直接读取或编辑 YAML 文件；用户说的服务器不在列表里时，列出最接近的名称供选择，或收集 host、用户和认证信息后用 `ssh_create_server` 新建。配置与运行语义统一见[运行参考](docs/reference.md)，CLI 使用见 [SKILL.md](SKILL.md)。下文命令在仓库根目录执行，不是在 `zh-CN/` 中执行。
 
-## 22 个静态工具
+## 23 个静态工具
 
 逐项对应 [STATIC_TOOLS](../mcp_server.py)。参数不带 `?` 或 `=` 时必填；`?` 表示可省略且默认 null，`=值` 表示可省略及其默认值。路径、名称、命令、内容均为字符串；timeout/offset/max_bytes/tail_lines/clean_days 为非负数；其余开关为布尔值。`config` 对象的顶层键为 `server`（连接字段；未写 `extends` 时 `host` 和 `user` 必填）、可选 `extends`（服务器目录内的基底 YAML 列表）和可选 `aliases`（每项含 `name`，并在 `inline` 与 `script` 中二选一）；完整字段表见[运行参考](docs/reference.md#configuration)。
 
@@ -23,6 +23,8 @@ description: >
 | `ssh_update_server` | `server, config, replace=false` | 递归合并或整份替换配置 |
 | `ssh_copy_server` | `source_server, target_server` | 复制本地配置，拒绝覆盖 |
 | `ssh_delete_server` | `server` | 删除本地配置 |
+| `ssh_forget_host_key` | `server`，或 `host, port=22` | 验证过的密钥轮换后清除已存主机密钥，同时丢弃该服务器的缓存连接 |
+| `ssh_forget_host_key` | `server`，或 `host, port=22` | 验证过的密钥轮换后清除已存主机密钥，同时丢弃该服务器的缓存连接 |
 | `ssh_run` | `server/target, command, timeout=300, sudo=false` | 执行远端命令 |
 | `ssh_upload_script` | `server, local_path, script_name?, run_immediately=false, timeout=300, overwrite=true, sudo=false` | 上传到脚本目录，可立即执行 |
 | `ssh_upload_file` | `server/target, local_path, remote_path, timeout=300, overwrite=true, sudo=false, executable=false` | 上传单文件到指定路径 |
@@ -44,7 +46,7 @@ description: >
 
 表中 `server/target` 表示两者必选其一。`target` 可传入 `{host, user, port?, password?, key?, key_password?, sudo_password?, shell?, timeout?, scripts_dir?, host_key_checking?}`。这类调用不读写服务器目录，连接随调用结束关闭。别名、脚本目录和配置管理工具继续使用表中原有参数。
 
-`host_key_checking` 只为本次调用覆盖全局策略。`insecure` 会跳过认证前探测和 SOCKS5 连接的主机密钥校验，直连时仍可能因已加载的密钥不匹配而失败。见[主机密钥规则](../SECURITY.md#documented-limitations)。
+`host_key_checking` 只为本次调用覆盖全局策略。`insecure` 会跳过认证前探测、SOCKS5 主机密钥校验和已加载密钥检查，任何密钥都被接受。见[主机密钥规则](../SECURITY.md#documented-limitations)。
 
 `target.timeout` 以正整数秒设置 SSH 超时。读取文本和直接写入文本（不使用 sudo）时，SFTP 使用这个值。`ssh_run` 在工具自身的 `timeout` 为零时也用它。`ssh_job_start` 的顶层 `timeout` 表示任务运行时限。
 
@@ -54,7 +56,7 @@ description: >
 
 每个别名可生成无参数工具 `ssh_alias.<server>.<name>`。别名名称中的非法字符会被替换，工具名最长 128 字符；名称冲突时附加摘要，必要时再加序号。工具名应以 `tools/list` 的实际结果为准，不要自行拼接。
 
-发现结果缓存 10 秒；MCP 配置 CRUD 会使缓存失效，但外部编辑文件不保证缓存连接重新加载。工具列表发生变化时不会主动通知客户端。别名配置与路径限制见[运行参考](docs/reference.md)。
+发现结果缓存 10 秒；MCP 配置 CRUD 会使缓存失效，外部编辑的 YAML 变化也会在下次请求时重建缓存连接。工具列表发生变化时不会主动通知客户端。别名配置与路径限制见[运行参考](docs/reference.md)。
 
 ## 传输与注册
 

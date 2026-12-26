@@ -52,7 +52,7 @@ description: >
 | 任务列表 | `job-list` |
 | 临时主机（不建配置） | `run '<command>' --host H --user U --password P`（选项见 [CLI 参考](docs/cli.md)） |
 
-服务器配置的创建、更新、复制与删除用 `create-server`、`update-server`、`copy-server`、`delete-server` 完成（语法见 [CLI 参考](docs/cli.md)）。查看配置走 `list-servers` 和 `list-aliases`，不要直接打开或直接修改服务器目录里的 YAML 文件；`create-server` 把你写好的 YAML 作为输入文件安装进服务器目录，远端操作不改动本地配置。
+服务器配置的创建、更新、复制与删除用 `create-server`、`update-server`、`copy-server`、`delete-server` 完成（语法见 [CLI 参考](docs/cli.md)）。查看配置走 `list-servers` 和 `list-aliases`，不要直接打开或直接修改服务器目录里的 YAML 文件；`create-server` 把你写好的 YAML 作为输入文件安装进服务器目录，远端操作不改动本地配置。密钥正常轮换（重装或重建的机器）验证新指纹后，用 `forget-host-key` 清除旧条目，不要手工编辑 `known_hosts`。
 
 ## 关键注意事项
 

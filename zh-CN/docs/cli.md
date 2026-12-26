@@ -42,7 +42,7 @@ python cli.py run "hostname" --host 10.66.1.3 --user root --password '...' --she
 
 - 适用于 `run`、`upload-file`、`download`、`download-file`、`read-file`、`write-file`、`job-start`、`job-status`、`job-kill`、`job-list`；`--host` 与 `--user` 必填，其余可选。
 - 不读写服务器目录里的任何文件，连接随命令结束即关闭。
-- `--host-key-checking tofu|strict|insecure` 只为本次连接覆盖全局策略。`tofu` 会记录首次见到的密钥，`strict` 要求密钥已受信任。`insecure` 会跳过认证前探测和 SOCKS5 连接的主机密钥校验，直连时仍可能因已加载的密钥不匹配而失败。见[主机密钥规则](../../SECURITY.md#documented-limitations)。
+- `--host-key-checking tofu|strict|insecure` 只为本次连接覆盖全局策略。`tofu` 会记录首次见到的密钥，`strict` 要求密钥已受信任，两者都会拒绝与已存记录变化的密钥。`insecure` 跳过认证前探测、SOCKS5 主机密钥校验和已加载密钥检查，任何密钥都被接受。见[主机密钥规则](../../SECURITY.md#documented-limitations)。
 - 此方式启动的后台任务把状态存放在 `scripts_dir/.jobs`（默认 `/home/<user>/scripts/.jobs`，MCP 的 target 可显式指定 `scripts_dir`）。多次调用保持一致的用户，任务才对 `job-status` 可见。
 - `alias`、`list-aliases`、`upload`、`upload-all`、`run-script`、`list-scripts`、`download-script` 依赖 YAML 定义的别名与 `scripts_dir`，遇到 `--host` 会报错说明原因（退出码 1）。
 - 命令运行期间，本地进程列表可看到 `--password` 和 `--key-password` 的值。
@@ -56,8 +56,10 @@ python cli.py run "hostname" --host 10.66.1.3 --user root --password '...' --she
 | `python cli.py update-server <name> <patch.yml> [--replace]` | 递归合并映射，替换数组和标量；也可整份替换 |
 | `python cli.py copy-server <source> <new-name>` | 复制 YAML 原始内容与权限位；目标已存在时报错 |
 | `python cli.py delete-server <name>` | 删除本地 YAML，不删除远端内容 |
+| `python cli.py forget-host-key <name>` | 删除该端点的已存主机密钥并丢弃其缓存连接 |
+| `python cli.py forget-host-key --host H [--port N]` | 对原始端点做同样的事；配服务器名时 `--port` 会报错 |
 
-修改命令输出 JSON。名称规则、存储、继承和缓存失效机制见[配置参考](reference.md#configuration)。
+修改命令输出 JSON。名称规则、存储、继承和缓存失效机制见[配置参考](reference.md#configuration)。`forget-host-key` 输出 `{"host": "<endpoint>", "removed": true|false}`（按服务器名调用时附带 `"server"`）；没有可删的条目不算错误。
 
 ## 命令执行与脚本
 

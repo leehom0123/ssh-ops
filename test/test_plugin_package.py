@@ -41,4 +41,4 @@ def test_bundled_mcp_starts_from_installed_root(tmp_path):
                  if "id" in (r := json.loads(line))}
     assert responses[1]["result"]["serverInfo"]["name"] == "ssh-ops"
     tools = responses[2]["result"]["tools"]
-    assert len(tools) == 22 and any(t["name"] == "ssh_run" for t in tools)
+    assert len(tools) == 23 and any(t["name"] == "ssh_run" for t in tools)

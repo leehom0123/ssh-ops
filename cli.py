@@ -21,6 +21,8 @@ Usage:
     python cli.py update-server <name> <config.yml> [--replace]
     python cli.py copy-server <source> <new-name>
     python cli.py delete-server <name>
+    python cli.py forget-host-key <name>
+    python cli.py forget-host-key --host HOST [--port N]
     python cli.py <server> <command> [args...] [-s] [-t SECONDS]
 
 Commands:
@@ -29,6 +31,10 @@ Commands:
     update-server <name> <file> Merge a YAML config patch (--replace for full replace)
     copy-server <source> <name> Copy a server config to a new name
     delete-server <name>        Delete a server config
+    forget-host-key <name>      Drop stored host keys for a server endpoint
+                                (after a verified key rotation; the next
+                                connection re-records under tofu)
+    forget-host-key --host H    Same for a raw endpoint (--port for non-22)
     <server> run <cmd>          Run a command on remote server
     <server> run -              Read command from stdin (use quoted heredoc
                           <<'EOF' so the local shell won't expand $)
@@ -297,6 +303,46 @@ def _dispatch(first: str, rest: list):
             print("Usage: python cli.py delete-server <name>", file=sys.stderr)
             sys.exit(1)
         print(_safe_json(pool.delete_server(rest[0])))
+        return
+
+    if first == "forget-host-key":
+        tokens = list(rest)
+        host_arg = port_arg = None
+        index = 0
+        while index < len(tokens):
+            if tokens[index] in ("--host", "--port"):
+                if index + 1 >= len(tokens):
+                    print("Usage: python cli.py forget-host-key <name> | "
+                          "forget-host-key --host HOST [--port N]",
+                          file=sys.stderr)
+                    sys.exit(1)
+                if tokens[index] == "--host":
+                    host_arg = tokens[index + 1]
+                else:
+                    port_arg = tokens[index + 1]
+                del tokens[index:index + 2]
+            else:
+                index += 1
+        if (len(tokens) > 1 or (tokens and host_arg is not None)
+                or (not tokens and host_arg is None)):
+            print("Usage: python cli.py forget-host-key <name> | "
+                  "forget-host-key --host HOST [--port N]",
+                  file=sys.stderr)
+            sys.exit(1)
+        if tokens and port_arg is not None:
+            print("Error: --port applies to --host; a configured server "
+                  "resolves its own port from its YAML", file=sys.stderr)
+            sys.exit(2)
+        port = 22
+        if port_arg is not None:
+            try:
+                port = int(port_arg)
+            except ValueError:
+                print(f"Invalid --port: {port_arg}", file=sys.stderr)
+                sys.exit(2)
+        result = pool.forget_host_key(server_name=tokens[0] if tokens else None,
+                                      host=host_arg, port=port)
+        print(_safe_json(result))
         return
 
     if first == "copy-server":
